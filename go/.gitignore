@@ -1,0 +1,6 @@
+data/
+bin/
+*.zip
+*.xml
+*.xml.gz
+.env

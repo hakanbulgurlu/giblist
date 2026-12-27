@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GİB Mükellef Sorgu</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1a1d23;--mut:#667085;--line:#e4e7ec;--acc:#1d4ed8;--ok:#067647;--no:#b42318}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--fg:#e8eaf0;--mut:#98a2b3;--line:#2a2f3a;--acc:#6d9bff;--ok:#47cd89;--no:#f97066}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header,main{max-width:1000px;margin:0 auto;padding:16px}h1{font-size:20px;margin:0}
+.mut{color:var(--mut)}nav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-top:12px}
+nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--mut);padding:8px 12px;cursor:pointer;font:inherit}
+nav button.on{color:var(--acc);border-color:var(--acc)}
+input,select,textarea,.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+.btn{background:var(--acc);color:#fff;border-color:var(--acc);cursor:pointer;text-decoration:none;display:inline-block}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}.row input.grow{flex:1;min-width:220px}textarea{width:100%;min-height:110px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px}
+.big{font-size:22px;font-weight:600}.tag{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:0 9px;margin-right:6px;font-size:12px}
+.ok{color:var(--ok)}.no{color:var(--no)}table{width:100%;border-collapse:collapse;margin:6px 0 10px}
+td,th{text-align:left;border-bottom:1px solid var(--line);padding:5px 8px;vertical-align:top;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}code{font-size:12px}a{color:var(--acc)}section{display:none}section.on{display:block}
+</style>
+</head>
+<body>
+<header>
+<h1>GİB Mükellef Sorgu</h1>
+<div class="mut" id="summary">yükleniyor…</div>
+<nav id="nav"></nav>
+</header>
+<main>
+<section id="ara">
+<form class="row" id="searchForm"><input class="grow" id="q" placeholder="VKN / TCKN veya unvan yazın" autofocus required maxlength="200"><button class="btn">Ara</button></form>
+<div id="results"></div>
+</section>
+<section id="toplu">
+<p class="mut">En fazla 100 VKN/TCKN; boşluk, virgül veya satır ile ayırın.</p>
+<form id="batchForm"><textarea id="ids" required></textarea><div class="row"><select id="batchDoc"></select><button class="btn">Sorgula</button></div></form>
+<div id="batchOut"></div>
+</section>
+<section id="degisiklik">
+<form class="row" id="changeForm"><select id="changeDoc"></select><input type="datetime-local" id="since" required><button class="btn">Getir</button></form>
+<div id="changeOut"></div>
+</section>
+<section id="arsiv"><div id="archiveOut"></div></section>
+<section id="durum"><div class="row"><button class="btn" id="syncBtn">Şimdi senkronize et</button></div><div id="statusOut"></div></section>
+<section id="moduller"><div id="moduleOut"></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dt = v => v ? esc(String(v).replace('T',' ').slice(0,19)) : '—';
+const docs = {einvoice:'e-Fatura', edespatch:'e-İrsaliye'};
+const tabs = {ara:'Arama', toplu:'Toplu Sorgu', degisiklik:'Değişiklikler', arsiv:'Arşivler', durum:'Durum & Senkron', moduller:'Modüller & API'};
+
+async function api(url, opt) {
+  const r = await fetch(url, opt);
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || r.status);
+  return body;
+}
+const fail = (el, e) => $(el).innerHTML = `<div class="card no">${esc(e.message)}</div>`;
+const table = (head, rows) => `<div class="scroll"><table><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table></div>`;
+const aliasTable = list => table(['Etiket','Tür','Oluşturma'], (list||[]).map(a => [`<code>${esc(a.name)}</code>`, esc(a.type), dt(a.creationTime)]));
+
+function userCard(identifier, title, parts) {
+  const info = parts.find(p => p[1])?.[1];
+  return `<div class="card"><div><b>${esc(title)}</b></div>
+  <div class="mut">VKN/TCKN <code>${esc(identifier)}</code> · ${esc(info?.type)} · ${esc(info?.accountType)} · İlk kayıt ${dt(info?.firstCreationTime)}</div>
+  <div>${parts.map(([d,u]) => `<span class="tag ${u?'ok':'no'}">${docs[d]} ${u?'✓':'✗'}</span>`).join('')}</div>
+  ${parts.filter(p=>p[1]).map(([d,u]) => `<details><summary>${docs[d]} etiketleri (${u.aliases.length})</summary>${aliasTable(u.aliases)}</details>`).join('')}</div>`;
+}
+
+let page = 1, query = '';
+async function search() {
+  try {
+    const r = await api(`/api/v1/search?search=${encodeURIComponent(query)}&page=${page}`);
+    const pages = Math.max(1, Math.ceil(r.totalCount / r.pageSize));
+    $('results').innerHTML = `<p class="mut">${r.totalCount} mükellef bulundu</p>` +
+      r.items.map(i => userCard(i.identifier, i.title, [['einvoice',i.einvoice],['edespatch',i.edespatch]])).join('') +
+      (pages > 1 ? `<div class="row"><button class="btn" data-p="-1" ${page<=1?'disabled':''}>‹ Önceki</button><span>${page} / ${pages}</span><button class="btn" data-p="1" ${page>=pages?'disabled':''}>Sonraki ›</button></div>` : '');
+  } catch (e) { fail('results', e); }
+}
+$('searchForm').onsubmit = e => { e.preventDefault(); query = $('q').value.trim(); page = 1; search(); };
+$('results').onclick = e => { const p = e.target.dataset.p; if (p) { page += +p; search(); } };
+
+$('batchForm').onsubmit = async e => {
+  e.preventDefault();
+  const d = $('batchDoc').value;
+  try {
+    const r = await api(`/api/v1/${d}/batch`, {method:'POST', body: JSON.stringify({identifiers: $('ids').value.split(/[\s,;]+/).filter(Boolean)})});
+    $('batchOut').innerHTML = `<p class="mut">${r.totalFound}/${r.totalRequested} bulundu</p>` +
+      r.items.map(u => userCard(u.identifier, u.title, [[d,u]])).join('') +
+      (r.notFound.length ? `<div class="card no">Bulunamayan: ${r.notFound.map(esc).join(', ')}</div>` : '');
+  } catch (err) { fail('batchOut', err); }
+};
+
+$('changeForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const r = await api(`/api/v1/${$('changeDoc').value}/changes?since=${encodeURIComponent($('since').value)}&pageSize=500`);
+    $('changeOut').innerHTML = `<p class="mut">${r.totalCount} değişiklik${r.totalCount > r.changes.length ? ` (ilk ${r.changes.length})` : ''}. İlk yükleme değişiklik sayılmaz.</p>` +
+      table(['Zaman','İşlem','VKN/TCKN','Unvan'], r.changes.map(c => [dt(c.changedAt), esc({added:'eklendi',modified:'değişti',removed:'silindi'}[c.changeType]), esc(c.identifier), esc(c.title ?? '—')]));
+  } catch (err) { fail('changeOut', err); }
+};
+
+async function archives() {
+  try {
+    const parts = await Promise.all(Object.keys(docs).map(async d => {
+      const list = await api(`/api/v1/${d}/archives`);
+      return `<div class="card"><b>${docs[d]}</b> · <a href="/api/v1/${d}/archives/latest">son tam listeyi indir</a>` +
+        table(['Dosya','Mükellef','Boyut','Tarih'], list.map(a => [`<a href="/api/v1/${d}/archives/${encodeURIComponent(a.fileName)}">${esc(a.fileName)}</a>`, a.userCount, (a.sizeBytes/1024/1024).toFixed(2)+' MB', dt(a.createdAt)])) + '</div>';
+    }));
+    $('archiveOut').innerHTML = parts.join('');
+  } catch (e) { fail('archiveOut', e); }
+}
+
+let wasSyncing = false;
+async function status() {
+  try {
+    const s = await api('/api/v1/status');
+    const host = new URL(s.source).host;
+    $('summary').innerHTML = `${host.includes('test') ? '<span class="tag no">GİB TEST ortamı verisi</span>' : ''} ${esc(host)} · e-Fatura ${s.eInvoiceUserCount.toLocaleString('tr')} · e-İrsaliye ${s.eDespatchUserCount.toLocaleString('tr')} · son senkron ${dt(s.lastSyncAt)}${s.syncing ? ' · <b>senkronize ediliyor…</b>' : ''}`;
+    const items = [['Durum', esc(s.syncing ? 'çalışıyor' : s.lastSyncStatus)], ['e-Fatura mükellefi', s.eInvoiceUserCount], ['e-İrsaliye mükellefi', s.eDespatchUserCount],
+      ['PK listesi kaydı', s.pkRecords], ['GB listesi kaydı', s.gbRecords], ['Son süre', (s.lastSyncDurationMs/1000).toFixed(1)+' sn'], ['Son başarılı', dt(s.lastSyncAt)], ['Son deneme', dt(s.lastAttemptAt)]];
+    $('statusOut').innerHTML = `<div class="grid">${items.map(([k,v]) => `<div class="card"><div class="mut">${k}</div><div class="big">${v}</div></div>`).join('')}</div>` + (s.lastSyncError ? `<div class="card no">${esc(s.lastSyncError)}</div>` : '');
+    $('syncBtn').disabled = s.syncing;
+    if (s.syncing) setTimeout(status, 2000);
+    else if (wasSyncing) archives();
+    wasSyncing = s.syncing;
+  } catch (e) { fail('statusOut', e); }
+}
+$('syncBtn').onclick = async () => { try { await api('/api/v1/sync', {method:'POST'}); wasSyncing = true; status(); } catch (e) { fail('statusOut', e); } };
+
+async function modules() {
+  const h = await (await fetch('/health')).json();
+  const m = await (await fetch('/metrics')).text();
+  const link = u => `<a href="${u}" target="_blank"><code>${u}</code></a>`;
+  const rows = [];
+  for (const [d, n] of Object.entries(docs)) rows.push(
+    [n+' VKN/TCKN sorgu', `<code>GET /api/v1/${d}/{vkn}?firstCreationTime=</code>`],
+    [n+' arama', link(`/api/v1/${d}?search=ticaret`)],
+    [n+' toplu sorgu', `<code>POST /api/v1/${d}/batch</code>`],
+    [n+' değişiklikler', `<code>GET /api/v1/${d}/changes?since=</code>`],
+    [n+' arşivler', link(`/api/v1/${d}/archives`)]);
+  rows.push(['Birleşik arama (bu arayüz)', link('/api/v1/search?search=ticaret')], ['Durum', link('/api/v1/status')], ['Sağlık', link('/health')], ['Metrikler', link('/metrics')], ['Elle senkron', '<code>POST /api/v1/sync</code>']);
+  $('moduleOut').innerHTML = `<div class="card"><b>Sağlık: ${esc(h.status)}</b> ${Object.entries(h.checks).map(([k,v]) => `<span class="tag ${v==='Healthy'?'ok':'no'}">${esc(k)}: ${esc(v)}</span>`).join('')}</div>
+  <div class="card">${table(['Modül','Uç nokta'], rows)}</div><div class="card"><b>Metrikler</b><pre class="scroll">${esc(m)}</pre></div>`;
+}
+
+$('nav').innerHTML = Object.entries(tabs).map(([k,v]) => `<button data-t="${k}">${v}</button>`).join('');
+for (const id of ['batchDoc','changeDoc']) $(id).innerHTML = Object.entries(docs).map(([k,v]) => `<option value="${k}">${v}</option>`).join('');
+const y = new Date(Date.now() - 86400000); y.setMinutes(y.getMinutes() - y.getTimezoneOffset()); $('since').value = y.toISOString().slice(0,16);
+function show(t) {
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === t));
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  ({arsiv: archives, durum: status, moduller: modules})[t]?.();
+}
+$('nav').onclick = e => e.target.dataset.t && show(e.target.dataset.t);
+show('ara'); status();
+</script>
+</body>
+</html>
